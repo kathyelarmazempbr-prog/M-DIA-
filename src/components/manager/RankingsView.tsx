@@ -2,11 +2,22 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { KmlBadge } from '../common/KmlBadge';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Cell } from 'recharts';
-import { Trophy, Award, Truck, User, Fuel, Shield, Medal } from 'lucide-react';
+import { Trophy, Award, Truck, User, Fuel, Shield, Medal, RefreshCw } from 'lucide-react';
 
 export const RankingsView: React.FC = () => {
   const { trips } = useApp();
   const [rankingType, setRankingType] = useState<'driver' | 'carreta'>('driver');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+
+  const filteredTrips = useMemo(() => {
+    return trips.filter((t) => {
+      const tripDate = (t.date || '').slice(0, 10);
+      if (startDate && tripDate < startDate) return false;
+      if (endDate && tripDate > endDate) return false;
+      return true;
+    });
+  }, [trips, startDate, endDate]);
 
   // 1. Driver Rankings
   const driverRankings = useMemo(() => {
@@ -21,7 +32,7 @@ export const RankingsView: React.FC = () => {
       };
     } = {};
 
-    trips.forEach((t) => {
+    filteredTrips.forEach((t) => {
       if (!driverStatsMap[t.driverId]) {
         driverStatsMap[t.driverId] = {
           driverId: t.driverId,
@@ -44,7 +55,7 @@ export const RankingsView: React.FC = () => {
         avgKml: item.tripsCount > 0 ? item.totalKml / item.tripsCount : 0,
       }))
       .sort((a, b) => b.avgKml - a.avgKml);
-  }, [trips]);
+  }, [filteredTrips]);
 
   // 2. Carretas / Cavalos Rankings
   const carretaRankings = useMemo(() => {
@@ -57,8 +68,8 @@ export const RankingsView: React.FC = () => {
       };
     } = {};
 
-    trips.forEach((t) => {
-      const plate = t.cavaloPlate.toUpperCase();
+    filteredTrips.forEach((t) => {
+      const plate = (t.cavaloPlate || 'SEM PLACA').trim().toUpperCase() || 'SEM PLACA';
       if (!cavaloMap[plate]) {
         cavaloMap[plate] = { plate, tripsCount: 0, totalKml: 0, bestKml: 0 };
       }
@@ -74,7 +85,7 @@ export const RankingsView: React.FC = () => {
         avgKml: item.tripsCount > 0 ? item.totalKml / item.tripsCount : 0,
       }))
       .sort((a, b) => b.avgKml - a.avgKml);
-  }, [trips]);
+  }, [filteredTrips]);
 
   // Chart Data preparation
   const chartData = useMemo(() => {
@@ -113,22 +124,26 @@ export const RankingsView: React.FC = () => {
         </div>
 
         {/* Podium Top 3 Drivers Cards */}
-        {driverRankings.length >= 3 ? (
+        {driverRankings.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto pt-2">
             {/* 2nd Place */}
-            <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 text-center flex flex-col justify-between order-2 sm:order-1 transform sm:translate-y-2 shadow-xs">
-              <div>
-                <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-slate-200 text-slate-700 font-bold text-sm mb-2">
-                  🥈 2º
-                </span>
-                <h4 className="font-bold text-slate-800 text-sm line-clamp-1">{top2?.driverName}</h4>
-                <p className="text-[10px] text-slate-400 font-medium">{top2?.driverCode}</p>
+            {top2 ? (
+              <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 text-center flex flex-col justify-between order-2 sm:order-1 transform sm:translate-y-2 shadow-xs">
+                <div>
+                  <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-slate-200 text-slate-700 font-bold text-sm mb-2">
+                    🥈 2º
+                  </span>
+                  <h4 className="font-bold text-slate-800 text-sm line-clamp-1">{top2.driverName}</h4>
+                  <p className="text-[10px] text-slate-400 font-medium">{top2.driverCode}</p>
+                </div>
+                <div className="mt-3">
+                  <span className="text-xl font-bold text-slate-900">{top2.avgKml.toFixed(2)}</span>
+                  <span className="text-xs text-slate-500 ml-1">km/l</span>
+                </div>
               </div>
-              <div className="mt-3">
-                <span className="text-xl font-bold text-slate-900">{top2?.avgKml.toFixed(2)}</span>
-                <span className="text-xs text-slate-500 ml-1">km/l</span>
-              </div>
-            </div>
+            ) : (
+              <div className="hidden sm:block order-2 sm:order-1" />
+            )}
 
             {/* 1st Place */}
             <div className="rounded-2xl bg-emerald-50/50 p-5 border-2 border-emerald-500 text-center flex flex-col justify-between order-1 sm:order-2 shadow-sm transform sm:-translate-y-2">
@@ -147,33 +162,39 @@ export const RankingsView: React.FC = () => {
             </div>
 
             {/* 3rd Place */}
-            <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 text-center flex flex-col justify-between order-3 sm:order-3 transform sm:translate-y-2 shadow-xs">
-              <div>
-                <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-amber-100 text-amber-800 font-bold text-sm mb-2">
-                  🥉 3º
-                </span>
-                <h4 className="font-bold text-slate-800 text-sm line-clamp-1">{top3?.driverName}</h4>
-                <p className="text-[10px] text-slate-400 font-medium">{top3?.driverCode}</p>
+            {top3 ? (
+              <div className="rounded-2xl bg-slate-50 p-4 border border-slate-200/80 text-center flex flex-col justify-between order-3 sm:order-3 transform sm:translate-y-2 shadow-xs">
+                <div>
+                  <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-amber-100 text-amber-800 font-bold text-sm mb-2">
+                    🥉 3º
+                  </span>
+                  <h4 className="font-bold text-slate-800 text-sm line-clamp-1">{top3.driverName}</h4>
+                  <p className="text-[10px] text-slate-400 font-medium">{top3.driverCode}</p>
+                </div>
+                <div className="mt-3">
+                  <span className="text-xl font-bold text-slate-900">{top3.avgKml.toFixed(2)}</span>
+                  <span className="text-xs text-slate-500 ml-1">km/l</span>
+                </div>
               </div>
-              <div className="mt-3">
-                <span className="text-xl font-bold text-slate-900">{top3?.avgKml.toFixed(2)}</span>
-                <span className="text-xs text-slate-500 ml-1">km/l</span>
-              </div>
-            </div>
+            ) : (
+              <div className="hidden sm:block order-3 sm:order-3" />
+            )}
           </div>
         ) : (
           <div className="text-center py-6 text-slate-400 text-xs">
-            Aguardando os primeiros lançamentos para calcular o ranking e formar o pódio.
+            {(startDate || endDate)
+              ? 'Nenhum lançamento encontrado para o período selecionado.'
+              : 'Aguardando os primeiros lançamentos para calcular o ranking e formar o pódio.'}
           </div>
         )}
       </div>
 
-      {/* Tabs Selector for Ranking Type */}
-      <div className="flex justify-center">
+      {/* Ranking Type & Period Filter Bar */}
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white rounded-2xl p-4 border border-slate-100 shadow-xs">
         <div className="inline-flex rounded-xl bg-slate-200/60 p-1 border border-slate-200/80 max-w-sm w-full">
           <button
             onClick={() => setRankingType('driver')}
-            className={`flex-1 py-2.5 px-3 text-xs font-black tracking-wider rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase ${
+            className={`flex-1 py-2 px-3 text-xs font-black tracking-wider rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase ${
               rankingType === 'driver'
                 ? 'bg-emerald-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -184,7 +205,7 @@ export const RankingsView: React.FC = () => {
           </button>
           <button
             onClick={() => setRankingType('carreta')}
-            className={`flex-1 py-2.5 px-3 text-xs font-black tracking-wider rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase ${
+            className={`flex-1 py-2 px-3 text-xs font-black tracking-wider rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase ${
               rankingType === 'carreta'
                 ? 'bg-emerald-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -193,6 +214,42 @@ export const RankingsView: React.FC = () => {
             <Truck className="h-4 w-4" />
             <span>CARRETAS</span>
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+            <span className="text-[11px] font-bold text-slate-500 uppercase">De:</span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              aria-label="Data inicial"
+              className="w-full sm:w-auto rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none transition-colors"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+            <span className="text-[11px] font-bold text-slate-500 uppercase">Até:</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              aria-label="Data final"
+              className="w-full sm:w-auto rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none transition-colors"
+            />
+          </div>
+          {(startDate || endDate) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStartDate('');
+                setEndDate('');
+              }}
+              className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 py-2 px-2.5 rounded-xl hover:bg-emerald-50 transition-colors"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Limpar</span>
+            </button>
+          )}
         </div>
       </div>
 

@@ -19,12 +19,57 @@ import {
   Check,
   AlertCircle,
   Calendar,
+  FileText,
 } from 'lucide-react';
 
 export const FleetOverview: React.FC = () => {
-  const { trips, users, currentUser, updateTrip, deleteTrip, clearAllTrips, getPerformanceColor } = useApp();
+  const { trips, users, currentUser, updateTrip, deleteTrip, clearAllTrips, getPerformanceColor, addTrip } = useApp();
 
   const isDeveloper = currentUser?.role === 'developer';
+
+  // Manual Trip States (Developer Only)
+  const [isManualTripModalOpen, setIsManualTripModalOpen] = useState(false);
+  const driversListForManual = useMemo(() => users.filter((u) => u.role === 'driver'), [users]);
+  const [manualDriverCode, setManualDriverCode] = useState(driversListForManual[0]?.code || '');
+  const [manualDate, setManualDate] = useState(new Date().toISOString().split('T')[0]);
+  const [manualDestCode, setManualDestCode] = useState('950');
+  const [manualDestCustom, setManualDestCustom] = useState('ITAPISSUMA-PE');
+  const [manualCavalo, setManualCavalo] = useState('');
+  const [manualSider, setManualSider] = useState('');
+  const [manualKml, setManualKml] = useState('2.60');
+  const [manualNotes, setManualNotes] = useState('Lançamento manual (Desenvolvedor)');
+  const [manualProofImage, setManualProofImage] = useState<string | null>(null);
+  const [manualProofCapturedAt, setManualProofCapturedAt] = useState<string | null>(null);
+
+  const handleManualTripSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetDriver = driversListForManual.find((d) => d.code === manualDriverCode) || driversListForManual[0];
+    if (!targetDriver) return;
+
+    const matchedRoute = POPULAR_ROUTES.find((r) => r.code === manualDestCode);
+    addTrip({
+      date: manualDate,
+      driverId: targetDriver.id,
+      driverCode: targetDriver.code,
+      driverName: targetDriver.name,
+      originCode: 'FAB',
+      originName: 'FÁBRICA DE ORIGEM',
+      destinationCode: manualDestCode || 'OUT',
+      destinationName: manualDestCode === 'OUT' ? (manualDestCustom || 'Outro Destino') : (matchedRoute?.name || manualDestCustom || 'ITAPISSUMA-PE'),
+      cavaloPlate: manualCavalo.toUpperCase().trim(),
+      siderPlate: manualSider.toUpperCase().trim(),
+      kml: parseFloat(manualKml) || 2.60,
+      notes: manualNotes.trim() || 'Lançamento manual (Desenvolvedor)',
+      proofUrl: manualProofImage || '',
+      proofCapturedAt: manualProofCapturedAt || (manualProofImage ? new Date().toISOString() : undefined),
+    });
+
+    setIsManualTripModalOpen(false);
+    setManualCavalo('');
+    setManualSider('');
+    setManualProofImage(null);
+    setManualProofCapturedAt(null);
+  };
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDriverId, setSelectedDriverId] = useState('');
@@ -144,6 +189,27 @@ export const FleetOverview: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Developer Quick Action Bar */}
+      {isDeveloper && (
+        <div className="rounded-2xl bg-slate-900 text-white p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg border border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              <FileText className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold">Painel de Lançamento Manual (Desenvolvedor)</h3>
+              <p className="text-xs text-slate-400">Adicione registros de consumo e foto para qualquer motorista.</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setIsManualTripModalOpen(true)}
+            className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2.5 text-xs sm:text-sm transition-all shadow-md shadow-emerald-600/20 flex items-center gap-2 shrink-0"
+          >
+            <FileText className="h-4 w-4 stroke-[2.5]" />
+            <span>Registrar Lançamento</span>
+          </button>
+        </div>
+      )}
       {/* Clear All Confirmation Modal */}
       {showClearModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
@@ -536,6 +602,192 @@ export const FleetOverview: React.FC = () => {
                 >
                   <Check className="h-4 w-4" />
                   <span>{isSavingEdit ? 'Salvando...' : 'Salvar Alterações'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Manual Trip Modal (Developer Only) */}
+      {isManualTripModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200 my-8">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="h-5 w-5 text-emerald-600" />
+                  <span>Registrar Lançamento</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Inclusão manual de média e foto (Acesso Exclusivo Desenvolvedor).
+                </p>
+              </div>
+              <button
+                onClick={() => setIsManualTripModalOpen(false)}
+                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleManualTripSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Motorista Responsável *</label>
+                <select
+                  value={manualDriverCode || driversListForManual[0]?.code || ''}
+                  onChange={(e) => setManualDriverCode(e.target.value)}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-500 focus:outline-none"
+                >
+                  {driversListForManual.map((d) => (
+                    <option key={d.code} value={d.code}>
+                      COD {d.code} - {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Data *</label>
+                  <input
+                    type="date"
+                    value={manualDate}
+                    onChange={(e) => setManualDate(e.target.value)}
+                    required
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Média (km/l) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={manualKml}
+                    onChange={(e) => setManualKml(e.target.value)}
+                    required
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Destino *</label>
+                <select
+                  value={manualDestCode}
+                  onChange={(e) => {
+                    const code = e.target.value;
+                    setManualDestCode(code);
+                    const route = POPULAR_ROUTES.find((r) => r.code === code);
+                    setManualDestCustom(route ? route.name : '');
+                  }}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-500 focus:outline-none"
+                >
+                  {POPULAR_ROUTES.map((route) => (
+                    <option key={route.code} value={route.code}>
+                      {route.name}
+                    </option>
+                  ))}
+                  <option value="OUT">Outro Destino</option>
+                </select>
+              </div>
+
+              {manualDestCode === 'OUT' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Nome do Destino *</label>
+                  <input
+                    type="text"
+                    value={manualDestCustom}
+                    onChange={(e) => setManualDestCustom(e.target.value)}
+                    placeholder="Ex: CABEDELO-PB"
+                    required
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Placa Cavalo *</label>
+                  <input
+                    type="text"
+                    value={manualCavalo}
+                    onChange={(e) => setManualCavalo(e.target.value)}
+                    placeholder="Ex: RLK-4A21"
+                    required
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs uppercase font-bold text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Placa Sider (Carreta) *</label>
+                  <input
+                    type="text"
+                    value={manualSider}
+                    onChange={(e) => setManualSider(e.target.value)}
+                    placeholder="Ex: SDR-1010"
+                    required
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs uppercase font-bold text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Observações</label>
+                <textarea
+                  value={manualNotes}
+                  onChange={(e) => setManualNotes(e.target.value)}
+                  rows={2}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Photo Upload */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Foto Comprovante (Evidência) *</label>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                          setManualProofImage(reader.result as string);
+                          setManualProofCapturedAt(new Date().toISOString());
+                        };
+                        reader.readAsDataURL(file);
+                      }
+                    }}
+                    className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 transition-all cursor-pointer"
+                  />
+                </div>
+                {manualProofImage && (
+                  <div className="mt-2 relative inline-block">
+                    <img src={manualProofImage} alt="Comprovante" className="h-16 w-24 object-cover rounded-xl border border-slate-200 shadow-xs" />
+                    <button
+                      type="button"
+                      onClick={() => { setManualProofImage(null); setManualProofCapturedAt(null); }}
+                      className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white rounded-full p-0.5 shadow-md"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsManualTripModalOpen(false)}
+                  className="rounded-xl px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2.5 text-xs shadow-md shadow-emerald-600/20 transition-all"
+                >
+                  Salvar Lançamento
                 </button>
               </div>
             </form>
