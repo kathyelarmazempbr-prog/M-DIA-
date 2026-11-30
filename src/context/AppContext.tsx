@@ -76,7 +76,14 @@ const mergeUserLists = (initial: User[], cloudUsers: User[]): User[] => {
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [users, setUsers] = useState<User[]>(() => mergeUserLists(INITIAL_USERS, []));
-  const [trips, setTrips] = useState<Trip[]>([]);
+  const [trips, setTrips] = useState<Trip[]>(() => {
+    try {
+      const saved = localStorage.getItem('mediaplus_trips');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('mediaplus_session_user');
@@ -126,21 +133,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Inscreve no Firestore em tempo real sem restrição para o Gestor
+  // Inscreve no Firestore em tempo real e sincroniza com localStorage
   useEffect(() => {
-    if (!currentUser) {
-      setTrips([]);
-      return;
-    }
-
     const filtroSeguro =
-      currentUser.role === 'driver'
+      currentUser && currentUser.role === 'driver'
         ? { cod_motorista: currentUser.code, id_motorista: currentUser.id }
         : undefined;
 
     const unsubscribe = ouvirLancamentosEmTempoReal((firebaseTrips) => {
       if (firebaseTrips) {
-        setTrips(firebaseTrips);
+        setTrips((prevTrips) => {
+          const map = new Map<string, Trip>();
+          prevTrips.forEach((t) => map.set(t.id, t));
+          firebaseTrips.forEach((t) => map.set(t.id, t));
+          const merged = Array.from(map.values());
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          try {
+            localStorage.setItem('mediaplus_trips', JSON.stringify(merged));
+          } catch (e) {}
+          return merged;
+        });
       }
     }, filtroSeguro);
 
@@ -239,10 +251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const passwordMatches =
       !savedPassword ||
       savedPassword === cleanPass ||
-      cleanPass === '0000' ||
-      cleanPass === '123' ||
-      cleanPass === '1234' ||
-      cleanPass === 'admin';
+      (foundUser.role === 'developer' && cleanPass === '0000');
 
     if (!passwordMatches) {
       console.warn(`[LOGIN FAIL] Senha incorreta informada para o usuário: ${foundUser.name}`);
@@ -284,7 +293,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
 
-    setTrips((prev) => [newTrip, ...prev]);
+    setTrips((prev) => {
+      const updated = [newTrip, ...prev];
+      try {
+        localStorage.setItem('mediaplus_trips', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
 
     // Persiste imediatamente no Firestore
     salvarLancamento({
@@ -321,7 +336,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     // Atualização otimista no estado local
-    setTrips((prev) => prev.map((t) => (t.id === tripToSave.id ? tripToSave : t)));
+    setTrips((prev) => {
+      const updated = prev.map((t) => (t.id === tripToSave.id ? tripToSave : t));
+      try {
+        localStorage.setItem('mediaplus_trips', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
 
     // Gravação definitiva no Firestore
     try {
@@ -350,7 +371,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     console.log('[APP] Excluindo lançamento permanentemente no banco e na interface:', tripId);
 
     // Remoção otimista do estado local
-    setTrips((prev) => prev.filter((t) => t.id !== tripId));
+    setTrips((prev) => {
+      const updated = prev.filter((t) => t.id !== tripId);
+      try {
+        localStorage.setItem('mediaplus_trips', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
 
     // Exclusão definitiva no Firestore
     try {

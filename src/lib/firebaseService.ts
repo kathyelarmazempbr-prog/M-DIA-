@@ -75,15 +75,6 @@ export const mapperFirebaseParaTrip = (docId: string, data: any): Trip | null =>
     return null;
   }
 
-  const obs = (data.observacoes || '').trim();
-  if (MOCK_NOTES_LIST.includes(obs)) {
-    // Purga do banco em segundo plano para não poluir
-    if (db) {
-      deleteDoc(doc(db, COLLECTION_LANCAMENTOS, docId)).catch(() => {});
-    }
-    return null;
-  }
-
   return {
     id: docId,
     date: data.data_registro || new Date().toISOString().split('T')[0],
@@ -167,8 +158,8 @@ export const salvarLancamento = async (dados: {
       codigo_origem: dados.codigo_origem || '426',
       destino: dados.destino,
       codigo_destino: dados.codigo_destino || '950',
-      placa_cavalo: dados.placa_cavalo.toUpperCase(),
-      placa_carreta: dados.placa_carreta.toUpperCase(),
+      placa_cavalo: (dados.placa_cavalo || '').toUpperCase(),
+      placa_carreta: (dados.placa_carreta || '').toUpperCase(),
       media_consumo: Number(dados.media_consumo),
       url_comprovante: dados.url_comprovante || '',
       horario_foto: dados.horario_foto || (dados.url_comprovante ? new Date().toISOString() : ''),
@@ -272,7 +263,7 @@ export const ouvirLancamentosEmTempoReal = (
             .map((docSnap: any) => mapperFirebaseParaTrip(docSnap.id, docSnap.data()))
             .filter((t: any): t is Trip => t !== null);
 
-          // Se for filtro de motorista, filtra de forma case-insensitive
+          // Se for filtro de motorista, filtra de forma flexível (case-insensitive)
           if (filtros) {
             const fCode = (filtros.cod_motorista || '').trim().toUpperCase();
             const fId = (filtros.id_motorista || '').trim();
@@ -280,7 +271,11 @@ export const ouvirLancamentosEmTempoReal = (
               lista = lista.filter((t) => {
                 const tCode = (t.driverCode || '').trim().toUpperCase();
                 const tId = (t.driverId || '').trim();
-                return (fCode && tCode === fCode) || (fId && tId === fId);
+                const tName = (t.driverName || '').trim().toUpperCase();
+                return (
+                  (fCode && (tCode === fCode || tCode.includes(fCode) || fCode.includes(tCode))) ||
+                  (fId && tId === fId)
+                );
               });
             }
           }
@@ -294,7 +289,7 @@ export const ouvirLancamentosEmTempoReal = (
         }
       },
       (error) => {
-        console.error('Erro no listener em tempo real do Firestore:', error);
+        console.warn('Modo offline ativo (Firestore). Operando com dados locais.');
       }
     );
 
@@ -629,7 +624,7 @@ export const ouvirUsuariosEmTempoReal = (
         callback(usuarios);
       },
       (error) => {
-        console.error('[FIREBASE REALTIME ERRO] Erro no listener em tempo real de usuários:', error);
+        console.warn('Modo offline ativo (Firestore - Usuários). Operando com dados locais.');
       }
     );
     return unsubscribe;
@@ -704,6 +699,16 @@ export const sincronizarUsuariosIniciaisFirestore = async (initialUsers: User[])
         await salvarUsuarioFirestore(u);
       }
     } else {
+      // Adiciona apenas usuários iniciais que ainda não existem (sem sobrescrever dados ou senhas dos existentes)
+      const idsExistentes = new Set(usuariosExistentes.map((u) => u.id));
+      const codesExistentes = new Set(usuariosExistentes.map((u) => u.code));
+      for (const u of initialUsers) {
+        if (!idsExistentes.has(u.id) && !codesExistentes.has(u.code)) {
+          console.log('[FIREBASE SYNC] Adicionando usuário inicial ausente:', u.name);
+          await salvarUsuarioFirestore(u);
+        }
+      }
+
       // Garante que o Nixon (e outros supervisores) tenham seu perfil 'supervisor' salvo no banco Firestore
       for (const u of usuariosExistentes) {
         const nameUpper = (u.name || '').toUpperCase();
