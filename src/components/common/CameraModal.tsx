@@ -167,13 +167,24 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     if (!videoRef.current) return;
 
     const video = videoRef.current;
+    const srcWidth = video.videoWidth || 1280;
+    const srcHeight = video.videoHeight || 720;
+    const maxDim = 1200;
+    let width = srcWidth;
+    let height = srcHeight;
+    if (width > maxDim || height > maxDim) {
+      const ratio = Math.min(maxDim / width, maxDim / height);
+      width = Math.round(width * ratio);
+      height = Math.round(height * ratio);
+    }
+
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
+    canvas.width = width;
+    canvas.height = height;
 
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, 0, 0, width, height);
       const { dataUrl, capturedAtIso, formattedDateTime } = applyEvidenceWatermark(
         canvas,
         driverName,
@@ -196,12 +207,23 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
+        const srcWidth = img.naturalWidth || 1280;
+        const srcHeight = img.naturalHeight || 720;
+        const maxDim = 1200;
+        let width = srcWidth;
+        let height = srcHeight;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+
         const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || 1280;
-        canvas.height = img.naturalHeight || 720;
+        canvas.width = width;
+        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(img, 0, 0, width, height);
           const { dataUrl, capturedAtIso, formattedDateTime } = applyEvidenceWatermark(
             canvas,
             driverName,
