@@ -4,7 +4,6 @@ import { Trip } from '../../types';
 import { KmlBadge } from '../common/KmlBadge';
 import { ImageModal } from '../common/ImageModal';
 import { formatDateBR } from '../../utils/exportUtils';
-import { POPULAR_ROUTES } from '../../data/mockData';
 import {
   Search,
   Filter,
@@ -23,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export const FleetOverview: React.FC = () => {
-  const { trips, users, currentUser, updateTrip, deleteTrip, clearAllTrips, getPerformanceColor, addTrip } = useApp();
+  const { trips, users, routes, currentUser, updateTrip, deleteTrip, clearAllTrips, getPerformanceColor, addTrip } = useApp();
 
   const isDeveloper = currentUser?.role === 'developer';
 
@@ -40,35 +39,45 @@ export const FleetOverview: React.FC = () => {
   const [manualNotes, setManualNotes] = useState('Lançamento manual (Desenvolvedor)');
   const [manualProofImage, setManualProofImage] = useState<string | null>(null);
   const [manualProofCapturedAt, setManualProofCapturedAt] = useState<string | null>(null);
+  const [isSavingManual, setIsSavingManual] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
 
-  const handleManualTripSubmit = (e: React.FormEvent) => {
+  const handleManualTripSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetDriver = driversListForManual.find((d) => d.code === manualDriverCode) || driversListForManual[0];
-    if (!targetDriver) return;
+    if (!targetDriver || isSavingManual) return;
 
-    const matchedRoute = POPULAR_ROUTES.find((r) => r.code === manualDestCode);
-    addTrip({
-      date: manualDate,
-      driverId: targetDriver.id,
-      driverCode: targetDriver.code,
-      driverName: targetDriver.name,
-      originCode: 'FAB',
-      originName: 'FÁBRICA DE ORIGEM',
-      destinationCode: manualDestCode || 'OUT',
-      destinationName: manualDestCode === 'OUT' ? (manualDestCustom || 'Outro Destino') : (matchedRoute?.name || manualDestCustom || 'ITAPISSUMA-PE'),
-      cavaloPlate: manualCavalo.toUpperCase().trim(),
-      siderPlate: manualSider.toUpperCase().trim(),
-      kml: parseFloat(manualKml) || 2.60,
-      notes: manualNotes.trim() || 'Lançamento manual (Desenvolvedor)',
-      proofUrl: manualProofImage || '',
-      proofCapturedAt: manualProofCapturedAt || (manualProofImage ? new Date().toISOString() : undefined),
-    });
+    setManualError(null);
+    setIsSavingManual(true);
+    try {
+      const matchedRoute = routes.find((r) => r.code === manualDestCode);
+      await addTrip({
+        date: manualDate,
+        driverId: targetDriver.id,
+        driverCode: targetDriver.code,
+        driverName: targetDriver.name,
+        originCode: 'FAB',
+        originName: 'FÁBRICA DE ORIGEM',
+        destinationCode: manualDestCode || 'OUT',
+        destinationName: manualDestCode === 'OUT' ? (manualDestCustom || 'Outro Destino') : (matchedRoute?.name || manualDestCustom || 'ITAPISSUMA-PE'),
+        cavaloPlate: manualCavalo.toUpperCase().trim(),
+        siderPlate: manualSider.toUpperCase().trim(),
+        kml: parseFloat(manualKml) || 2.60,
+        notes: manualNotes.trim() || 'Lançamento manual (Desenvolvedor)',
+        proofUrl: manualProofImage || '',
+        proofCapturedAt: manualProofCapturedAt || (manualProofImage ? new Date().toISOString() : undefined),
+      });
 
-    setIsManualTripModalOpen(false);
-    setManualCavalo('');
-    setManualSider('');
-    setManualProofImage(null);
-    setManualProofCapturedAt(null);
+      setIsManualTripModalOpen(false);
+      setManualCavalo('');
+      setManualSider('');
+      setManualProofImage(null);
+      setManualProofCapturedAt(null);
+    } catch (err: any) {
+      setManualError(err?.message || 'Erro ao salvar lançamento no banco de dados.');
+    } finally {
+      setIsSavingManual(false);
+    }
   };
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -677,12 +686,12 @@ export const FleetOverview: React.FC = () => {
                   onChange={(e) => {
                     const code = e.target.value;
                     setManualDestCode(code);
-                    const route = POPULAR_ROUTES.find((r) => r.code === code);
+                    const route = routes.find((r) => r.code === code);
                     setManualDestCustom(route ? route.name : '');
                   }}
                   className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-500 focus:outline-none"
                 >
-                  {POPULAR_ROUTES.map((route) => (
+                  {routes.map((route) => (
                     <option key={route.code} value={route.code}>
                       {route.name}
                     </option>
@@ -747,15 +756,40 @@ export const FleetOverview: React.FC = () => {
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
-                      if (file) {
-                        const reader = new FileReader();
-                        reader.onloadend = () => {
-                          setManualProofImage(reader.result as string);
+                      if (!file) return;
+                      const objectUrl = URL.createObjectURL(file);
+                      try {
+                        const img = new Image();
+                        await new Promise<void>((resolve, reject) => {
+                          img.onload = () => resolve();
+                          img.onerror = () => reject(new Error('Falha ao ler imagem'));
+                          img.src = objectUrl;
+                        });
+                        const maxDim = 960;
+                        let width = img.naturalWidth || 960;
+                        let height = img.naturalHeight || 720;
+                        if (width > maxDim || height > maxDim) {
+                          const ratio = Math.min(maxDim / width, maxDim / height);
+                          width = Math.round(width * ratio);
+                          height = Math.round(height * ratio);
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = width;
+                        canvas.height = height;
+                        const ctx = canvas.getContext('2d');
+                        if (ctx) {
+                          ctx.drawImage(img, 0, 0, width, height);
+                          setManualProofImage(canvas.toDataURL('image/jpeg', 0.78));
                           setManualProofCapturedAt(new Date().toISOString());
-                        };
-                        reader.readAsDataURL(file);
+                        }
+                        canvas.width = 0;
+                        canvas.height = 0;
+                      } catch {
+                        setManualError('Erro ao processar a imagem selecionada.');
+                      } finally {
+                        URL.revokeObjectURL(objectUrl);
                       }
                     }}
                     className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 transition-all cursor-pointer"
@@ -775,19 +809,28 @@ export const FleetOverview: React.FC = () => {
                 )}
               </div>
 
+              {manualError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-semibold flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                  <span>{manualError}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsManualTripModalOpen(false)}
+                  disabled={isSavingManual}
                   className="rounded-xl px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2.5 text-xs shadow-md shadow-emerald-600/20 transition-all"
+                  disabled={isSavingManual}
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold px-5 py-2.5 text-xs shadow-md shadow-emerald-600/20 transition-all"
                 >
-                  Salvar Lançamento
+                  {isSavingManual ? 'Salvando no banco...' : 'Salvar Lançamento'}
                 </button>
               </div>
             </form>

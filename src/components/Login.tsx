@@ -16,11 +16,10 @@ export const Login: React.FC = () => {
     setLoading(true);
     console.log(`[LOGIN INICIADO] Tentando autenticar usuário: "${identifier}"`);
 
-    // Timer de segurança de 3.5s para garantir liberação do botão em qualquer cenário
+    // Timer de segurança de 12s para garantir liberação do botão em qualquer cenário
     const safetyTimer = setTimeout(() => {
-      console.warn('[LOGIN TIMEOUT] Liberando botão de login por limite de tempo.');
       setLoading(false);
-    }, 3500);
+    }, 12000);
 
     try {
       const success = await login(identifier, password);
@@ -31,10 +30,13 @@ export const Login: React.FC = () => {
       }
     } catch (err: any) {
       console.error('[LOGIN ERRO] Exceção capturada ao realizar login:', err);
-      if (err?.message === 'Usuário inativo. Acesso negado.') {
+      const rawMsg = String(err?.message || '');
+      if (rawMsg === 'Usuário inativo. Acesso negado.') {
         setError('Usuário inativo. Acesso negado.');
+      } else if (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('PERMISSION_DENIED')) {
+        setError('Sem permissão para gravar no Firestore. Verifique as regras do banco de dados (media-plus-3ce69).');
       } else {
-        setError(err?.message || 'Erro ao realizar login no banco de dados. Tente novamente.');
+        setError(rawMsg || 'Erro ao realizar login no banco de dados. Tente novamente.');
       }
     } finally {
       clearTimeout(safetyTimer);

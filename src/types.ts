@@ -13,6 +13,10 @@ export interface User {
   phone?: string;
   active: boolean;
   avatarUrl?: string;
+  authUid?: string;
+  sessaoAtivaId?: string;
+  ultimoLoginIso?: string;
+  ultimoDispositivo?: string;
 }
 
 export interface Trip {
@@ -45,6 +49,33 @@ export interface RouteOption {
 }
 
 export interface PerformanceThresholds {
-  excellentMin: number; // >= 2.80 km/l
-  regularMin: number;   // 2.40 - 2.79 km/l
+  excellentMin: number; // >= 2.60 km/l
+  regularMin: number;   // 2.40 - 2.59 km/l
+}
+
+export interface LoginEvent {
+  id?: string;
+  usuario_id: string;
+  codigo: string;
+  nome: string;
+  email: string;
+  perfil: string;
+  identificador_informado: string;
+  status: 'sucesso' | 'senha_incorreta' | 'inativo' | 'nao_encontrado' | 'logout';
+  motivo?: string;
+  dispositivo: string;
+  data_hora_iso: string;
+}
+
+export interface UserSession {
+  id: string;
+  usuario_id: string;
+  codigo: string;
+  nome: string;
+  email: string;
+  perfil: string;
+  ativa: boolean;
+  dispositivo: string;
+  criado_em_iso: string;
+  ultimo_acesso_iso: string;
 }

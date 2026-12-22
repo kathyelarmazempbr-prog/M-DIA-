@@ -2,7 +2,7 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Usuário do sistema (Motorista, Supervisor, Desenvolvedor, Admin)",
+      "description": "Usuário do sistema (Motorista, Supervisor, Desenvolvedor)",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -15,7 +15,12 @@
         "active": { "type": "boolean" },
         "cavaloPadrao": { "type": "string" },
         "siderPadrao": { "type": "string" },
-        "targetKml": { "type": "number" }
+        "targetKml": { "type": "number" },
+        "avatarUrl": { "type": "string" },
+        "authUid": { "type": "string" },
+        "sessao_ativa_id": { "type": "string" },
+        "ultimo_login_iso": { "type": "string" },
+        "ultimo_dispositivo": { "type": "string" }
       },
       "required": ["code", "name", "email", "role", "active"]
     },
@@ -24,6 +29,7 @@
       "description": "Lançamento de viagem e consumo de combustível",
       "type": "object",
       "properties": {
+        "id": { "type": "string" },
         "id_motorista": { "type": "string" },
         "cod_motorista": { "type": "string" },
         "nome_motorista": { "type": "string" },
@@ -36,20 +42,82 @@
         "placa_carreta": { "type": "string" },
         "media_consumo": { "type": "number" },
         "url_comprovante": { "type": "string" },
+        "horario_foto": { "type": "string" },
         "observacoes": { "type": "string" },
         "status": { "type": "string" }
       },
       "required": ["id_motorista", "cod_motorista", "nome_motorista", "data_registro", "destino", "placa_cavalo", "placa_carreta", "media_consumo"]
+    },
+    "LoginEvent": {
+      "title": "LoginEvent",
+      "description": "Registro de tentativas e acessos de login no banco de dados",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "usuario_id": { "type": "string" },
+        "codigo": { "type": "string" },
+        "nome": { "type": "string" },
+        "email": { "type": "string" },
+        "perfil": { "type": "string" },
+        "identificador_informado": { "type": "string" },
+        "status": { "type": "string" },
+        "motivo": { "type": "string" },
+        "dispositivo": { "type": "string" },
+        "data_hora_iso": { "type": "string" }
+      },
+      "required": ["identificador_informado", "status", "data_hora_iso"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Sessão ativa de usuário armazenada no Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "usuario_id": { "type": "string" },
+        "codigo": { "type": "string" },
+        "nome": { "type": "string" },
+        "email": { "type": "string" },
+        "perfil": { "type": "string" },
+        "ativa": { "type": "boolean" },
+        "dispositivo": { "type": "string" },
+        "criado_em_iso": { "type": "string" },
+        "ultimo_acesso_iso": { "type": "string" }
+      },
+      "required": ["id", "usuario_id", "codigo", "nome", "perfil", "ativa"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Parâmetros globais do sistema (metas e destinos oficiais)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "excellentMin": { "type": "number" },
+        "regularMin": { "type": "number" },
+        "rotas": { "type": "array" }
+      },
+      "required": ["excellentMin", "regularMin"]
     }
   },
   "firestore": {
     "/usuarios/{userId}": {
       "schema": "User",
-      "description": "Coleção de usuários para sincronização entre dispositivos"
+      "description": "Coleção de usuários para autenticação e sincronização entre dispositivos"
     },
     "/lancamentos/{lancamentoId}": {
       "schema": "Lancamento",
       "description": "Coleção de lançamentos de consumo de combustível"
+    },
+    "/logins/{loginId}": {
+      "schema": "LoginEvent",
+      "description": "Coleção de histórico e auditoria de logins do sistema"
+    },
+    "/sessoes/{sessionId}": {
+      "schema": "UserSession",
+      "description": "Coleção de sessões ativas dos usuários conectados"
+    },
+    "/configuracoes/{configId}": {
+      "schema": "SystemConfig",
+      "description": "Configurações globais de metas e rotas oficiais"
     }
   }
 }

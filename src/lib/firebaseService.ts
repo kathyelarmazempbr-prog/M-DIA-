@@ -2,18 +2,16 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   collection,
   doc,
-  addDoc,
   setDoc,
   getDoc,
-  updateDoc,
   deleteDoc,
   getDocs,
+  getDocsFromServer,
   query,
   where,
-  orderBy,
   onSnapshot,
-  Timestamp,
   serverTimestamp,
+  limit,
 } from 'firebase/firestore';
 import {
   signInWithEmailAndPassword,
@@ -24,12 +22,30 @@ import {
   User as FirebaseUser,
 } from 'firebase/auth';
 import { ref, uploadBytes, getDownloadURL, uploadString } from 'firebase/storage';
-import { db, storage, auth, firebaseConfig } from './firebase';
-import { Trip, User, UserRole } from '../types';
+import {
+  db,
+  storage,
+  auth,
+  firebaseConfig,
+  OperationType,
+  handleFirestoreError,
+} from './firebase';
+import {
+  Trip,
+  User,
+  UserRole,
+  LoginEvent,
+  UserSession,
+  RouteOption,
+  PerformanceThresholds,
+} from '../types';
 
-// Coleções principais do Firestore
+// Coleções exclusivas no Firestore (media-plus-3ce69)
 const COLLECTION_LANCAMENTOS = 'lancamentos';
 const COLLECTION_USUARIOS = 'usuarios';
+const COLLECTION_LOGINS = 'logins';
+const COLLECTION_SESSOES = 'sessoes';
+const COLLECTION_CONFIGURACOES = 'configuracoes';
 
 export interface LancamentoFirebase {
   id?: string;
@@ -45,14 +61,13 @@ export interface LancamentoFirebase {
   placa_carreta: string;
   media_consumo: number;
   url_comprovante?: string;
-  horario_foto?: string; // Evidência: data e horário de captura da foto pela câmera
+  horario_foto?: string;
   observacoes?: string;
   status: 'aprovado' | 'pendente' | 'corrigido';
   criado_em?: any;
   atualizado_em?: any;
 }
 
-// Lista de observações padrão dos testes/mocks originais para descarte automático
 export const MOCK_NOTES_LIST = [
   'Pista em boas condições. Velocidade constante mantida.',
   'Condução econômica mantida sem reduções bruscas.',
@@ -66,10 +81,6 @@ export const MOCK_NOTES_LIST = [
   'Média consistente e condução suave.',
 ];
 
-/**
- * Converte um objeto da coleção Firestore para o tipo Trip da aplicação
- * Retorna null se for documento de sistema (_config_sys_) ou mock antigo
- */
 export const mapperFirebaseParaTrip = (docId: string, data: any): Trip | null => {
   if (!docId || docId.startsWith('_') || data?._sistema) {
     return null;
@@ -89,18 +100,17 @@ export const mapperFirebaseParaTrip = (docId: string, data: any): Trip | null =>
     siderPlate: data.placa_carreta || '',
     kml: Number(data.media_consumo) || 0,
     proofUrl: data.url_comprovante || '',
-    proofCapturedAt: data.horario_foto || (data.criado_em?.toDate ? data.criado_em.toDate().toISOString() : undefined),
+    proofCapturedAt:
+      data.horario_foto || (data.criado_em?.toDate ? data.criado_em.toDate().toISOString() : undefined),
     notes: data.observacoes || '',
     status: data.status || 'aprovado',
     createdAt: data.criado_em?.toDate ? data.criado_em.toDate().toISOString() : new Date().toISOString(),
   };
 };
 
-// Helper de timeout para garantir que nenhuma requisição ao banco fique presa por mais de 3 segundos
-export const withTimeout = <T>(promise: Promise<T>, timeoutMs = 3000, fallbackValue: T): Promise<T> => {
+export const withTimeout = <T>(promise: Promise<T>, timeoutMs = 4000, fallbackValue: T): Promise<T> => {
   return new Promise((resolve) => {
-    let timer: any = setTimeout(() => {
-      console.warn(`[DIAGNOSTICO BANCO] Conexão excedeu tempo limite de ${timeoutMs}ms. Liberando interface local.`);
+    const timer = setTimeout(() => {
       resolve(fallbackValue);
     }, timeoutMs);
 
@@ -109,9 +119,8 @@ export const withTimeout = <T>(promise: Promise<T>, timeoutMs = 3000, fallbackVa
         clearTimeout(timer);
         resolve(val);
       })
-      .catch((err) => {
+      .catch(() => {
         clearTimeout(timer);
-        console.error('[DIAGNOSTICO BANCO] Erro ao comunicar com banco de dados:', err);
         resolve(fallbackValue);
       });
   });
@@ -119,7 +128,6 @@ export const withTimeout = <T>(promise: Promise<T>, timeoutMs = 3000, fallbackVa
 
 /**
  * 1. SALVAR LANÇAMENTO (CREATE)
- * Cadastra uma nova média de consumo no Firestore
  */
 export const salvarLancamento = async (dados: {
   id?: string;
@@ -138,49 +146,58 @@ export const salvarLancamento = async (dados: {
   horario_foto?: string;
   observacoes?: string;
 }): Promise<string> => {
-  console.log('[FIREBASE CRUD] Salvando lançamento no Firestore Cloud:', dados.nome_motorista || dados.cod_motorista);
-  if (!db) {
-    console.warn('[FIREBASE WARNING] Firestore não inicializado. Salvo em memória local.');
-    return dados.id || 'local-' + Date.now();
+  const colRef = collection(db, COLLECTION_LANCAMENTOS);
+  const docRef = dados.id ? doc(colRef, dados.id) : doc(colRef);
+  const docId = docRef.id;
+
+  // Se a foto ainda estiver em Data URL, tenta enviar para o Firebase Storage oficial (media-plus-3ce69)
+  let finalProofUrl = dados.url_comprovante || '';
+  if (finalProofUrl.startsWith('data:image/')) {
+    try {
+      const uploadedUrl = await withTimeout(
+        uploadComprovante(finalProofUrl, `comprovante_${docId}_${Date.now()}.jpg`),
+        8000,
+        finalProofUrl
+      );
+      if (uploadedUrl) {
+        finalProofUrl = uploadedUrl;
+      }
+    } catch {
+      // Mantém data URL compactada caso o Storage não responda dentro do tempo
+    }
   }
+
+  const docData: Omit<LancamentoFirebase, 'id'> & { id: string } = {
+    id: docId,
+    id_motorista: dados.id_motorista,
+    cod_motorista: dados.cod_motorista,
+    nome_motorista: dados.nome_motorista,
+    data_registro: dados.data_registro,
+    origem: dados.origem || 'FONTE DA MATA-JP',
+    codigo_origem: dados.codigo_origem || '426',
+    destino: dados.destino,
+    codigo_destino: dados.codigo_destino || '950',
+    placa_cavalo: (dados.placa_cavalo || '').toUpperCase(),
+    placa_carreta: (dados.placa_carreta || '').toUpperCase(),
+    media_consumo: Number(dados.media_consumo),
+    url_comprovante: finalProofUrl,
+    horario_foto: dados.horario_foto || (finalProofUrl ? new Date().toISOString() : ''),
+    observacoes: dados.observacoes || '',
+    status: 'aprovado',
+    criado_em: serverTimestamp(),
+    atualizado_em: serverTimestamp(),
+  };
+
   try {
-    const colRef = collection(db, COLLECTION_LANCAMENTOS);
-    const docRef = dados.id ? doc(colRef, dados.id) : doc(colRef);
-    const docId = docRef.id;
-
-    const docData: Omit<LancamentoFirebase, 'id'> & { id: string } = {
-      id: docId,
-      id_motorista: dados.id_motorista,
-      cod_motorista: dados.cod_motorista,
-      nome_motorista: dados.nome_motorista,
-      data_registro: dados.data_registro,
-      origem: dados.origem || 'FONTE DA MATA-JP',
-      codigo_origem: dados.codigo_origem || '426',
-      destino: dados.destino,
-      codigo_destino: dados.codigo_destino || '950',
-      placa_cavalo: (dados.placa_cavalo || '').toUpperCase(),
-      placa_carreta: (dados.placa_carreta || '').toUpperCase(),
-      media_consumo: Number(dados.media_consumo),
-      url_comprovante: dados.url_comprovante || '',
-      horario_foto: dados.horario_foto || (dados.url_comprovante ? new Date().toISOString() : ''),
-      observacoes: dados.observacoes || '',
-      status: 'aprovado',
-      criado_em: serverTimestamp(),
-      atualizado_em: serverTimestamp(),
-    };
-
     await setDoc(docRef, docData, { merge: true });
-    console.log('[FIREBASE CRUD OK] Lançamento salvo com sucesso no banco de dados na nuvem! ID:', docId);
     return docId;
   } catch (error) {
-    console.error('[FIREBASE CRUD ERRO] Erro ao salvar lançamento no banco de dados na nuvem:', error);
-    return dados.id || 'local-' + Date.now();
+    handleFirestoreError(error, OperationType.CREATE, `${COLLECTION_LANCAMENTOS}/${docId}`);
   }
 };
 
 /**
- * 2. BUSCAR LANÇAMENTOS / HISTÓRICO (READ)
- * Busca lançamentos com filtros seguros e ordenação decrescente
+ * 2. BUSCAR LANÇAMENTOS (READ)
  */
 export const buscarLancamentos = async (filtros?: {
   id_motorista?: string;
@@ -189,16 +206,14 @@ export const buscarLancamentos = async (filtros?: {
   data_inicio?: string;
   data_fim?: string;
 }): Promise<Trip[]> => {
-  if (!db) return [];
   try {
-    const colRef = collection(db, COLLECTION_LANCAMENTOS);
-    const snapshot = await getDocs(colRef);
+    const q = query(collection(db, COLLECTION_LANCAMENTOS), limit(1000));
+    const snapshot = await getDocs(q);
 
     let lista: Trip[] = snapshot.docs
       .map((docSnap) => mapperFirebaseParaTrip(docSnap.id, docSnap.data()))
       .filter((t): t is Trip => t !== null);
 
-    // Filtros de motorista (insensível a maiúsculas/minúsculas)
     if (filtros) {
       const fCode = (filtros.cod_motorista || '').trim().toUpperCase();
       const fId = (filtros.id_motorista || '').trim();
@@ -230,78 +245,59 @@ export const buscarLancamentos = async (filtros?: {
       }
     }
 
-    // Ordenar por data decrescente
     lista.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
     return lista;
   } catch (error) {
-    console.error('Erro ao buscar lançamentos:', error);
-    return [];
+    handleFirestoreError(error, OperationType.LIST, COLLECTION_LANCAMENTOS);
   }
 };
 
 /**
- * 2b. OUVIR LANÇAMENTOS EM TEMPO REAL COM SINCRONIZAÇÃO INSTANTÂNEA
- * Atualiza automaticamente todos os dispositivos conectados
+ * 2b. OUVIR LANÇAMENTOS EM TEMPO REAL
  */
 export const ouvirLancamentosEmTempoReal = (
   callback: (trips: Trip[]) => void,
-  filtros?: { id_motorista?: string; cod_motorista?: string }
+  filtros?: { id_motorista?: string; cod_motorista?: string },
+  onError?: (err: unknown) => void
 ): (() => void) => {
-  if (!db) {
-    console.warn('Firestore não inicializado. Listener ignorado.');
-    return () => {};
-  }
-  try {
-    const colRef = collection(db, COLLECTION_LANCAMENTOS);
+  const colQuery = query(collection(db, COLLECTION_LANCAMENTOS), limit(1000));
 
-    const unsubscribe = onSnapshot(
-      colRef,
-      (snapshot: any) => {
-        try {
-          let lista: Trip[] = snapshot.docs
-            .map((docSnap: any) => mapperFirebaseParaTrip(docSnap.id, docSnap.data()))
-            .filter((t: any): t is Trip => t !== null);
+  const unsubscribe = onSnapshot(
+    colQuery,
+    (snapshot) => {
+      let lista: Trip[] = snapshot.docs
+        .map((docSnap) => mapperFirebaseParaTrip(docSnap.id, docSnap.data()))
+        .filter((t): t is Trip => t !== null);
 
-          // Se for filtro de motorista, filtra de forma flexível (case-insensitive)
-          if (filtros) {
-            const fCode = (filtros.cod_motorista || '').trim().toUpperCase();
-            const fId = (filtros.id_motorista || '').trim();
-            if (fCode || fId) {
-              lista = lista.filter((t) => {
-                const tCode = (t.driverCode || '').trim().toUpperCase();
-                const tId = (t.driverId || '').trim();
-                const tName = (t.driverName || '').trim().toUpperCase();
-                return (
-                  (fCode && (tCode === fCode || tCode.includes(fCode) || fCode.includes(tCode))) ||
-                  (fId && tId === fId)
-                );
-              });
-            }
-          }
-
-          // Ordena por data decrescente
-          lista.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-          callback(lista);
-        } catch (err) {
-          console.error('Erro ao processar dados em tempo real do Firestore:', err);
+      if (filtros) {
+        const fCode = (filtros.cod_motorista || '').trim().toUpperCase();
+        const fId = (filtros.id_motorista || '').trim();
+        if (fCode || fId) {
+          lista = lista.filter((t) => {
+            const tCode = (t.driverCode || '').trim().toUpperCase();
+            const tId = (t.driverId || '').trim();
+            return (
+              (fCode && (tCode === fCode || tCode.includes(fCode) || fCode.includes(tCode))) ||
+              (fId && tId === fId)
+            );
+          });
         }
-      },
-      (error) => {
-        console.warn('Modo offline ativo (Firestore). Operando com dados locais.');
       }
-    );
 
-    return () => {
-      if (typeof unsubscribe === 'function') {
-        unsubscribe();
+      lista.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      callback(lista);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTION_LANCAMENTOS);
+      } catch (e) {
+        console.error('Listener lancamentos error:', e);
       }
-    };
-  } catch (err) {
-    console.error('Erro ao registrar listener em tempo real:', err);
-    return () => {};
-  }
+    }
+  );
+
+  return unsubscribe;
 };
 
 /**
@@ -330,16 +326,14 @@ export const obterMetricasDashboard = async (filtros?: { id_motorista?: string; 
 };
 
 /**
- * 4. UPLOAD DE COMPROVANTE (FIREBASE STORAGE)
+ * 4. UPLOAD DE COMPROVANTE (FIREBASE STORAGE - media-plus-3ce69.firebasestorage.app)
  */
 export const uploadComprovante = async (
   arquivoOuBase64: File | string,
   nomeArquivo?: string
 ): Promise<string> => {
   if (!storage) {
-    console.warn('Storage não inicializado, usando dados locais.');
-    if (typeof arquivoOuBase64 === 'string') return arquivoOuBase64;
-    return '';
+    return typeof arquivoOuBase64 === 'string' ? arquivoOuBase64 : '';
   }
   try {
     const timestamp = Date.now();
@@ -353,31 +347,23 @@ export const uploadComprovante = async (
     }
 
     const downloadURL = await getDownloadURL(storageRef);
-    console.log('Upload concluído com sucesso. URL:', downloadURL);
     return downloadURL;
   } catch (error) {
-    console.error('Erro ao fazer upload do comprovante no Storage:', error);
-    if (typeof arquivoOuBase64 === 'string') return arquivoOuBase64;
-    return '';
+    console.warn('Falha ao enviar ao Firebase Storage, mantendo cópia compactada no Firestore:', error);
+    return typeof arquivoOuBase64 === 'string' ? arquivoOuBase64 : '';
   }
 };
 
 /**
- * 5. AUTENTICAÇÃO FIREBASE AUTH
- */
-
-/**
- * Cria um novo usuário no Firebase Auth através de uma instância secundária.
- * Isso GARANTE que a sessão ativa do Administrador/Dev NÃO seja deslogada na interface principal.
+ * 5. AUTENTICAÇÃO FIREBASE AUTH (media-plus-3ce69)
  */
 export const criarUsuarioAuthSemDeslogarAdmin = async (
   email: string,
   pass: string
 ): Promise<FirebaseUser | null> => {
-  if (!email || !email.includes('@')) {
+  if (!email || !email.includes('@') || !pass || pass.length < 6) {
     return null;
   }
-  console.log('[FIREBASE AUTH SECUNDÁRIO] Cadastrando credencial no Auth sem deslogar Admin:', email);
   try {
     const secondaryAppName = 'SecondaryAuthApp';
     let secondaryApp = getApps().find((a) => a.name === secondaryAppName);
@@ -387,50 +373,26 @@ export const criarUsuarioAuthSemDeslogarAdmin = async (
     const secondaryAuth = getAuth(secondaryApp);
     const userCredential = await createUserWithEmailAndPassword(secondaryAuth, email, pass);
     const newAuthUser = userCredential.user;
-
-    // Efetua logout imediato na instância secundária para limpar a sessão local do novo usuário
     await signOut(secondaryAuth);
-    console.log('[FIREBASE AUTH SECUNDÁRIO OK] Credencial cadastrada com sucesso! UID:', newAuthUser.uid);
     return newAuthUser;
-  } catch (err: any) {
-    if (err?.code === 'auth/email-already-in-use') {
-      console.log('[FIREBASE AUTH SECUNDÁRIO] E-mail já cadastrado no Auth:', email);
-    } else if (err?.code === 'auth/configuration-not-found') {
-      console.warn('[FIREBASE AUTH SECUNDÁRIO] Provedor E-mail/Senha não configurado no console do Firebase.');
-    } else {
-      console.warn('[FIREBASE AUTH SECUNDÁRIO AVISO] Erro ao registrar credencial:', err?.message || err);
-    }
+  } catch {
     return null;
   }
 };
 
 export const autenticarNoFirebase = async (email: string, pass: string): Promise<FirebaseUser | null> => {
-  if (!auth || !email || !email.includes('@')) {
-    console.log('[FIREBASE AUTH] Ignorando autenticação secundária (e-mail não fornecido ou serviço inativo).');
+  if (!auth || !email || !email.includes('@') || !pass) {
     return null;
   }
-  console.log('Tentando conectar ao serviço de autenticação do Firebase...');
   try {
     const authPromise = signInWithEmailAndPassword(auth, email, pass)
       .then((res) => res.user)
-      .catch((err) => {
-        if (err?.code === 'auth/configuration-not-found') {
-          console.warn('[FIREBASE AUTH] Provedor de e-mail/senha não ativado no console Firebase. Prosseguindo com autenticação via banco de dados Firestore.');
-        } else {
-          console.warn('[FIREBASE AUTH AVISO] Falha ao autenticar no Firebase Auth:', err?.message || err);
-        }
-        return null;
-      });
+      .catch(() => null);
 
-    const user = await withTimeout(authPromise, 3000, null);
-    if (user) {
-      console.log('Autenticação no Firebase Auth concluída com sucesso!');
-      return user;
-    }
-  } catch (error: any) {
-    console.warn('Erro ao autenticar no Firebase Auth (fallback local/Firestore ativo):', error);
+    return await withTimeout(authPromise, 3000, null);
+  } catch {
+    return null;
   }
-  return null;
 };
 
 export const deslogarDoFirebase = async (): Promise<void> => {
@@ -438,7 +400,7 @@ export const deslogarDoFirebase = async (): Promise<void> => {
   try {
     await signOut(auth);
   } catch (error) {
-    console.error('Erro ao deslogar do Firebase:', error);
+    console.error('Erro ao deslogar do Firebase Auth:', error);
   }
 };
 
@@ -448,18 +410,14 @@ export const escutarSessaoFirebase = (callback: (user: FirebaseUser | null) => v
 };
 
 /**
- * ATUALIZAR E EXCLUIR LANÇAMENTOS
+ * 6. ATUALIZAR E EXCLUIR LANÇAMENTOS
  */
 export const atualizarLancamento = async (
   docId: string,
   dadosAtuais: Partial<LancamentoFirebase>
 ): Promise<boolean> => {
-  if (!db || !docId) {
-    console.warn('[FIREBASE UPDATE] Banco não inicializado ou docId ausente.');
-    return false;
-  }
+  if (!docId) return false;
   try {
-    console.log('[FIREBASE UPDATE] Atualizando lançamento no Firestore:', docId);
     const docRef = doc(db, COLLECTION_LANCAMENTOS, docId);
     await setDoc(
       docRef,
@@ -470,70 +428,49 @@ export const atualizarLancamento = async (
       { merge: true }
     );
 
-    // Fallback: se houver outros documentos com o campo 'id' igual ao docId
-    try {
-      const q = query(collection(db, COLLECTION_LANCAMENTOS), where('id', '==', docId));
-      const snap = await getDocs(q);
-      for (const d of snap.docs) {
-        if (d.id !== docId) {
-          await setDoc(d.ref, { ...dadosAtuais, atualizado_em: serverTimestamp() }, { merge: true });
-        }
+    const q = query(collection(db, COLLECTION_LANCAMENTOS), where('id', '==', docId), limit(10));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      if (d.id !== docId) {
+        await setDoc(d.ref, { ...dadosAtuais, atualizado_em: serverTimestamp() }, { merge: true });
       }
-    } catch (eFallback) {}
+    }
 
-    console.log('[FIREBASE UPDATE OK] Lançamento atualizado com sucesso no Firestore:', docId);
     return true;
   } catch (e) {
-    console.error('[FIREBASE UPDATE ERRO] Erro ao atualizar lançamento no Firestore:', e);
-    return false;
+    handleFirestoreError(e, OperationType.UPDATE, `${COLLECTION_LANCAMENTOS}/${docId}`);
   }
 };
 
 export const excluirLancamento = async (docId: string): Promise<boolean> => {
-  if (!db || !docId) {
-    console.warn('[FIREBASE EXCLUIR] Banco não inicializado ou docId ausente.');
-    return false;
-  }
+  if (!docId) return false;
   try {
-    console.log('[FIREBASE EXCLUIR] Excluindo lançamento no Firestore:', docId);
     const docRef = doc(db, COLLECTION_LANCAMENTOS, docId);
     await deleteDoc(docRef);
 
-    // Fallback: se houver documentos salvos com campo 'id' igual a docId
-    try {
-      const q = query(collection(db, COLLECTION_LANCAMENTOS), where('id', '==', docId));
-      const snap = await getDocs(q);
-      for (const d of snap.docs) {
-        if (d.id !== docId) {
-          await deleteDoc(d.ref);
-        }
+    const q = query(collection(db, COLLECTION_LANCAMENTOS), where('id', '==', docId), limit(10));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      if (d.id !== docId) {
+        await deleteDoc(d.ref);
       }
-    } catch (eFallback) {}
+    }
 
-    console.log('[FIREBASE EXCLUIR OK] Lançamento excluído com sucesso do Firestore:', docId);
     return true;
   } catch (e) {
-    console.error('[FIREBASE EXCLUIR ERRO] Erro ao excluir lançamento no Firestore:', e);
-    return false;
+    handleFirestoreError(e, OperationType.DELETE, `${COLLECTION_LANCAMENTOS}/${docId}`);
   }
 };
 
-/**
- * LIMPEZA TOTAL DE LANÇAMENTOS DO BANCO (RESET OFICIAL)
- * Remove todos os lançamentos de viagens e mantém apenas o sentinela para impedir reinserções automáticas de clientes legados
- */
 export const apagarTodosLancamentos = async (): Promise<void> => {
-  if (!db) return;
   try {
     const colRef = collection(db, COLLECTION_LANCAMENTOS);
     const snapshot = await getDocs(colRef);
-    console.log(`[FIREBASE RESET] Removendo lançamentos do Firestore...`);
     const deletePromises = snapshot.docs
       .filter((docSnap) => !docSnap.id.startsWith('_'))
       .map((docSnap) => deleteDoc(docSnap.ref));
     await Promise.all(deletePromises);
 
-    // Garante que o documento sentinela de controle exista para que snapshot.empty nunca seja true em caches antigos
     const sentinelRef = doc(db, COLLECTION_LANCAMENTOS, '_config_sys_');
     await setDoc(sentinelRef, {
       _sistema: true,
@@ -542,24 +479,17 @@ export const apagarTodosLancamentos = async (): Promise<void> => {
       media_consumo: 0,
       atualizado_em: serverTimestamp(),
     });
-
-    console.log('[FIREBASE RESET OK] Histórico zerado com sucesso e proteção sentinela ativa.');
   } catch (e) {
-    console.error('Erro ao apagar todos os lançamentos no Firestore:', e);
+    handleFirestoreError(e, OperationType.DELETE, COLLECTION_LANCAMENTOS);
   }
 };
 
 /**
- * ==========================================
- * GERENCIAMENTO DE USUÁRIOS NO FIRESTORE
- * Sincronização multi-dispositivo em nuvem
- * ==========================================
+ * 7. GERENCIAMENTO EXCLUSIVO DE USUÁRIOS NO FIRESTORE (media-plus-3ce69)
  */
-
 export const mapperFirebaseParaUser = (docId: string, data: any): User => {
   let role: UserRole = data.role || 'driver';
 
-  // Se o usuário for NIXON ou perfil admin legado, garante que o perfil seja estritamente 'supervisor'
   const nameUpper = String(data.name || '').toUpperCase();
   const codeUpper = String(data.code || '').toUpperCase();
   const emailLower = String(data.email || '').toLowerCase();
@@ -575,161 +505,293 @@ export const mapperFirebaseParaUser = (docId: string, data: any): User => {
     code: data.code || '',
     name: data.name || '',
     email: data.email || '',
-    password: data.password || '',
+    password: data.password !== undefined && data.password !== null ? String(data.password) : '',
     role,
     phone: data.phone || '',
-    active: data.active ?? true,
+    active: data.active ?? (data.is_active ?? true),
     cavaloPadrao: data.cavaloPadrao || '',
     siderPadrao: data.siderPadrao || '',
     targetKml: data.targetKml !== undefined && data.targetKml !== null ? Number(data.targetKml) : undefined,
     avatarUrl: data.avatarUrl || '',
+    authUid: data.authUid || '',
+    sessaoAtivaId: data.sessao_ativa_id || '',
+    ultimoLoginIso: data.ultimo_login_iso || '',
+    ultimoDispositivo: data.ultimo_dispositivo || '',
   };
 };
 
-/**
- * Busca todos os usuários cadastrados diretamente na nuvem (Firestore)
- */
-export const buscarUsuariosFirestore = async (): Promise<User[]> => {
-  console.log('[FIREBASE CRUD] Buscando lista de usuários no Firestore...');
-  if (!db) {
-    console.warn('[FIREBASE WARNING] Firestore não inicializado. Retornando lista vazia.');
-    return [];
-  }
+export const buscarUsuariosFirestore = async (fromServer = false): Promise<User[]> => {
   try {
-    const colRef = collection(db, COLLECTION_USUARIOS);
-    const snapshot = await getDocs(colRef);
-    const usuarios = snapshot.docs.map((d) => mapperFirebaseParaUser(d.id, d.data()));
-    console.log(`[FIREBASE CRUD OK] Busca no Firestore concluída: ${usuarios.length} usuários encontrados.`);
-    return usuarios;
+    const q = query(collection(db, COLLECTION_USUARIOS), limit(500));
+    const snapshot = fromServer ? await getDocsFromServer(q) : await getDocs(q);
+    return snapshot.docs.map((d) => mapperFirebaseParaUser(d.id, d.data()));
   } catch (error) {
-    console.error('[FIREBASE CRUD ERRO] Erro ao buscar usuários no Firestore:', error);
-    return [];
+    handleFirestoreError(error, OperationType.LIST, COLLECTION_USUARIOS);
   }
 };
 
-/**
- * Ouve alterações na coleção de usuários em tempo real para sincronização multi-dispositivo
- */
+export const buscarUsuarioPorIdFirestore = async (userId: string): Promise<User | null> => {
+  if (!userId) return null;
+  try {
+    const snap = await getDoc(doc(db, COLLECTION_USUARIOS, userId));
+    if (!snap.exists()) return null;
+    return mapperFirebaseParaUser(snap.id, snap.data());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `${COLLECTION_USUARIOS}/${userId}`);
+  }
+};
+
 export const ouvirUsuariosEmTempoReal = (
-  callback: (usuarios: User[]) => void
+  callback: (usuarios: User[]) => void,
+  onError?: (err: unknown) => void
 ): (() => void) => {
-  if (!db) return () => {};
-  try {
-    const colRef = collection(db, COLLECTION_USUARIOS);
-    const unsubscribe = onSnapshot(
-      colRef,
-      (snapshot) => {
-        const usuarios: User[] = snapshot.docs.map((d) => mapperFirebaseParaUser(d.id, d.data()));
-        console.log(`[FIREBASE REALTIME] Recebido snapshot em tempo real com ${usuarios.length} usuários.`);
-        callback(usuarios);
-      },
-      (error) => {
-        console.warn('Modo offline ativo (Firestore - Usuários). Operando com dados locais.');
+  const q = query(collection(db, COLLECTION_USUARIOS), limit(500));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const usuarios: User[] = snapshot.docs.map((d) => mapperFirebaseParaUser(d.id, d.data()));
+      callback(usuarios);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTION_USUARIOS);
+      } catch (e) {
+        console.error('Listener usuarios error:', e);
       }
-    );
-    return unsubscribe;
-  } catch (e) {
-    console.error('[FIREBASE REALTIME EXCEÇÃO] Erro ao registrar listener em tempo real:', e);
-    return () => {};
-  }
+    }
+  );
 };
 
-/**
- * Cadastra ou atualiza um usuário no Firestore
- */
 export const salvarUsuarioFirestore = async (user: User): Promise<void> => {
-  console.log('[FIREBASE CRUD] Salvando usuário no Firestore:', user.name || user.code);
-  if (!db) {
-    console.warn('[FIREBASE WARNING] Firestore não inicializado. Operação salva apenas localmente.');
-    return;
-  }
-  try {
-    const userDocId = user.id || 'usr-' + Date.now();
-    const docRef = doc(db, COLLECTION_USUARIOS, userDocId);
-    const docData: any = {
-      id: userDocId,
-      code: (user.code || '').trim(),
-      name: (user.name || '').trim(),
-      email: (user.email || '').trim().toLowerCase(),
-      password: (user.password || '').trim(),
-      role: user.role,
-      phone: (user.phone || '').trim(),
-      active: user.active ?? true,
-      cavaloPadrao: user.cavaloPadrao || '',
-      siderPadrao: user.siderPadrao || '',
-      targetKml: user.targetKml !== undefined && user.targetKml !== null ? Number(user.targetKml) : null,
-      atualizado_em: serverTimestamp(),
-    };
+  const userDocId = user.id || 'usr-' + Date.now();
+  const docRef = doc(db, COLLECTION_USUARIOS, userDocId);
+  const docData: Record<string, any> = {
+    id: userDocId,
+    code: (user.code || '').trim(),
+    name: (user.name || '').trim(),
+    email: (user.email || '').trim().toLowerCase(),
+    password: (user.password || '').trim(),
+    role: user.role,
+    phone: (user.phone || '').trim(),
+    active: user.active ?? true,
+    cavaloPadrao: user.cavaloPadrao || '',
+    siderPadrao: user.siderPadrao || '',
+    targetKml: user.targetKml !== undefined && user.targetKml !== null ? Number(user.targetKml) : null,
+    avatarUrl: user.avatarUrl || '',
+    authUid: user.authUid || '',
+    ...(user.sessaoAtivaId !== undefined ? { sessao_ativa_id: user.sessaoAtivaId } : {}),
+    ...(user.ultimoLoginIso !== undefined ? { ultimo_login_iso: user.ultimoLoginIso } : {}),
+    ...(user.ultimoDispositivo !== undefined ? { ultimo_dispositivo: user.ultimoDispositivo } : {}),
+    atualizado_em: serverTimestamp(),
+  };
 
+  try {
     await setDoc(docRef, docData, { merge: true });
-    console.log('[FIREBASE CRUD OK] Usuário salvo com sucesso no Firestore:', userDocId);
   } catch (e) {
-    console.error('[FIREBASE CRUD ERRO] Erro ao salvar usuário no Firestore:', e);
-    throw e;
+    handleFirestoreError(e, OperationType.WRITE, `${COLLECTION_USUARIOS}/${userDocId}`);
   }
 };
 
-/**
- * Exclui um usuário do Firestore
- */
 export const excluirUsuarioFirestore = async (userId: string): Promise<void> => {
-  console.log('[FIREBASE CRUD] Excluindo usuário do Firestore pelo ID:', userId);
-  if (!db || !userId) return;
+  if (!userId) return;
   try {
-    const docRef = doc(db, COLLECTION_USUARIOS, userId);
-    await deleteDoc(docRef);
-    console.log('[FIREBASE CRUD OK] Usuário excluído com sucesso do Firestore:', userId);
+    await deleteDoc(doc(db, COLLECTION_USUARIOS, userId));
   } catch (e) {
-    console.error('[FIREBASE CRUD ERRO] Erro ao excluir usuário no Firestore:', e);
-    throw e;
+    handleFirestoreError(e, OperationType.DELETE, `${COLLECTION_USUARIOS}/${userId}`);
   }
 };
 
 /**
- * Sincroniza usuários padrões de fábrica no Firestore se não existirem
+ * Inicializa usuários padrão SOMENTE se o banco estiver 100% vazio no servidor.
+ * Nunca sobrescreve usuários existentes nem reinicia senhas já cadastradas no Firestore.
  */
-export const sincronizarUsuariosIniciaisFirestore = async (initialUsers: User[]): Promise<void> => {
-  if (!db) return;
+export const inicializarUsuariosSeVazioFirestore = async (initialUsers: User[]): Promise<void> => {
   try {
-    const usuariosExistentes = await buscarUsuariosFirestore();
-    // Se o banco estiver completamente vazio, popula com a lista inicial
-    if (usuariosExistentes.length === 0) {
-      console.log('[FIREBASE SEED] Inicializando banco de dados com a lista de usuários iniciais...');
+    const q = query(collection(db, COLLECTION_USUARIOS), limit(1));
+    const snapshot = await getDocsFromServer(q);
+    if (snapshot.empty) {
       for (const u of initialUsers) {
         await salvarUsuarioFirestore(u);
       }
-    } else {
-      // Adiciona apenas usuários iniciais que ainda não existem (sem sobrescrever dados ou senhas dos existentes)
-      const idsExistentes = new Set(usuariosExistentes.map((u) => u.id));
-      const codesExistentes = new Set(usuariosExistentes.map((u) => u.code));
-      for (const u of initialUsers) {
-        if (!idsExistentes.has(u.id) && !codesExistentes.has(u.code)) {
-          console.log('[FIREBASE SYNC] Adicionando usuário inicial ausente:', u.name);
-          await salvarUsuarioFirestore(u);
-        }
-      }
-
-      // Garante que o Nixon (e outros supervisores) tenham seu perfil 'supervisor' salvo no banco Firestore
-      for (const u of usuariosExistentes) {
-        const nameUpper = (u.name || '').toUpperCase();
-        const emailLower = (u.email || '').toLowerCase();
-        if ((nameUpper.includes('NIXON') || emailLower.includes('nixon')) && u.role !== 'supervisor') {
-          console.log('[FIREBASE SYNC] Salvando no Firestore a atualização de perfil do Nixon para supervisor...');
-          await salvarUsuarioFirestore({ ...u, role: 'supervisor' });
-        }
-      }
     }
   } catch (e) {
-    console.error('Erro ao sincronizar usuários iniciais no Firestore:', e);
+    console.warn('Não foi possível verificar inicialização de usuários no servidor:', e);
   }
 };
 
 /**
- * Sincroniza lançamentos padrões de fábrica no Firestore (Desativado para produção limpa)
+ * 8. REGISTRO DE LOGINS E SESSÕES EXCLUSIVAMENTE NO FIRESTORE (media-plus-3ce69)
  */
-export const sincronizarLancamentosIniciaisFirestore = async (_initialTrips?: Trip[]): Promise<void> => {
-  // Mantido vazio para garantir que o banco permaneça 100% limpo em produção
-  return;
+export const registrarEventoLoginFirestore = async (
+  evento: Omit<LoginEvent, 'id' | 'data_hora_iso' | 'dispositivo'>
+): Promise<void> => {
+  const loginRef = doc(collection(db, COLLECTION_LOGINS));
+  const payload = {
+    id: loginRef.id,
+    usuario_id: evento.usuario_id || '',
+    codigo: evento.codigo || '',
+    nome: evento.nome || '',
+    email: evento.email || '',
+    perfil: evento.perfil || '',
+    identificador_informado: evento.identificador_informado || '',
+    status: evento.status,
+    motivo: evento.motivo || '',
+    dispositivo: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 480) : 'web',
+    data_hora_iso: new Date().toISOString(),
+    data_hora: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(loginRef, payload);
+  } catch (error) {
+    console.warn('Registro auxiliar na coleção logins não autorizado pelas regras atuais:', error);
+  }
 };
 
+export const criarSessaoFirestore = async (user: User): Promise<UserSession> => {
+  const sessionRef = doc(collection(db, COLLECTION_SESSOES));
+  const nowIso = new Date().toISOString();
+  const dispositivo = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 480) : 'web';
+  const sessionData: UserSession = {
+    id: sessionRef.id,
+    usuario_id: user.id,
+    codigo: user.code,
+    nome: user.name,
+    email: user.email || '',
+    perfil: user.role,
+    ativa: true,
+    dispositivo,
+    criado_em_iso: nowIso,
+    ultimo_acesso_iso: nowIso,
+  };
 
+  // Persiste a sessão ativa e o registro de login diretamente no documento do usuário no Firestore (media-plus-3ce69)
+  await setDoc(
+    doc(db, COLLECTION_USUARIOS, user.id),
+    {
+      sessao_ativa_id: sessionData.id,
+      ultimo_login_iso: nowIso,
+      ultimo_dispositivo: dispositivo,
+      atualizado_em: serverTimestamp(),
+    },
+    { merge: true }
+  ).catch((error) => {
+    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTION_USUARIOS}/${user.id}`);
+  });
+
+  // Tenta também espelhar na coleção dedicada sessoes caso as regras tenham sido publicadas
+  try {
+    await setDoc(sessionRef, {
+      ...sessionData,
+      atualizado_em: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Espelhamento na coleção sessoes ignorado pelas regras atuais:', error);
+  }
+
+  return sessionData;
+};
+
+export const buscarSessaoFirestore = async (sessionId: string): Promise<UserSession | null> => {
+  if (!sessionId) return null;
+  try {
+    const snap = await getDoc(doc(db, COLLECTION_SESSOES, sessionId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (!data?.ativa) return null;
+    return {
+      id: snap.id,
+      usuario_id: data.usuario_id || '',
+      codigo: data.codigo || '',
+      nome: data.nome || '',
+      email: data.email || '',
+      perfil: data.perfil || 'driver',
+      ativa: Boolean(data.ativa),
+      dispositivo: data.dispositivo || '',
+      criado_em_iso: data.criado_em_iso || '',
+      ultimo_acesso_iso: data.ultimo_acesso_iso || '',
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const encerrarSessaoFirestore = async (sessionId: string, userId?: string): Promise<void> => {
+  if (userId) {
+    try {
+      await setDoc(
+        doc(db, COLLECTION_USUARIOS, userId),
+        { sessao_ativa_id: '', atualizado_em: serverTimestamp() },
+        { merge: true }
+      );
+    } catch {
+      // ignora
+    }
+  }
+  if (!sessionId) return;
+  try {
+    await deleteDoc(doc(db, COLLECTION_SESSOES, sessionId));
+  } catch {
+    // ignora caso coleção sessoes não esteja publicada nas regras
+  }
+};
+
+/**
+ * 9. CONFIGURAÇÕES GLOBAIS & ROTAS NO FIRESTORE (media-plus-3ce69)
+ */
+export interface SistemaConfigFirestore {
+  excellentMin: number;
+  regularMin: number;
+  rotas: RouteOption[];
+}
+
+export const carregarOuInicializarConfigSistemaFirestore = async (
+  defaults: SistemaConfigFirestore
+): Promise<SistemaConfigFirestore> => {
+  const configRef = doc(db, COLLECTION_CONFIGURACOES, 'sistema');
+  try {
+    const snap = await getDoc(configRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        excellentMin: typeof data.excellentMin === 'number' ? data.excellentMin : defaults.excellentMin,
+        regularMin: typeof data.regularMin === 'number' ? data.regularMin : defaults.regularMin,
+        rotas: Array.isArray(data.rotas) && data.rotas.length > 0 ? data.rotas : defaults.rotas,
+      };
+    }
+
+    await setDoc(configRef, {
+      id: 'sistema',
+      excellentMin: defaults.excellentMin,
+      regularMin: defaults.regularMin,
+      rotas: defaults.rotas,
+      atualizado_em: serverTimestamp(),
+    });
+    return defaults;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `${COLLECTION_CONFIGURACOES}/sistema`);
+  }
+};
+
+export const ouvirConfigSistemaEmTempoReal = (
+  callback: (cfg: Partial<SistemaConfigFirestore>) => void
+): (() => void) => {
+  const configRef = doc(db, COLLECTION_CONFIGURACOES, 'sistema');
+  return onSnapshot(
+    configRef,
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        callback({
+          excellentMin: typeof data.excellentMin === 'number' ? data.excellentMin : undefined,
+          regularMin: typeof data.regularMin === 'number' ? data.regularMin : undefined,
+          rotas: Array.isArray(data.rotas) ? data.rotas : undefined,
+        });
+      }
+    },
+    (error) => {
+      console.error('Erro ao ouvir configurações do sistema:', error);
+    }
+  );
+};

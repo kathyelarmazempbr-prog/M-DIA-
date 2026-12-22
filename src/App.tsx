@@ -6,7 +6,20 @@ import { DriverDashboard } from './components/driver/DriverDashboard';
 import { ManagerDashboard } from './components/manager/ManagerDashboard';
 
 const MainContent: React.FC = () => {
-  const { currentUser } = useApp();
+  const { currentUser, isRestoringSession } = useApp();
+
+  if (isRestoringSession) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3 text-slate-600">
+          <div className="h-8 w-8 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-semibold text-slate-500">
+            Sincronizando dados com o banco na nuvem...
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser) {
     return <Login />;

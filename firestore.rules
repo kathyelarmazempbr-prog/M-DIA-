@@ -2,17 +2,42 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Coleção de Usuários - Leitura e gravação liberadas para sincronização multi-dispositivo
-    match /usuarios/{userId} {
-      allow read: if true;
-      allow create, update, delete: if true;
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
     }
 
-    // Coleção de Lançamentos de Médias de Combustível
-    match /lancamentos/{lancamentoId} {
-      // Bloqueia tentativas de reinserir o pacote de dados mockados / testes antigos
-      allow create: if !(
-        request.resource.data.observacoes in [
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['code', 'name', 'role'])
+        && data.code is string && data.code.size() <= 40
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.role is string && data.role in ['driver', 'supervisor', 'developer', 'admin']
+        && isValidOptionalString(data, 'id', 128)
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'password', 200)
+        && isValidOptionalString(data, 'phone', 60)
+        && isValidOptionalString(data, 'cavaloPadrao', 40)
+        && isValidOptionalString(data, 'siderPadrao', 40)
+        && isValidOptionalString(data, 'avatarUrl', 500000)
+        && isValidOptionalString(data, 'authUid', 128)
+        && isValidOptionalString(data, 'sessao_ativa_id', 128)
+        && isValidOptionalString(data, 'ultimo_login_iso', 64)
+        && isValidOptionalString(data, 'ultimo_dispositivo', 500)
+        && (!('active' in data) || data.active is bool)
+        && (!('targetKml' in data) || data.targetKml == null || data.targetKml is number);
+    }
+
+    function isNotMockLancamento(data) {
+      return !(
+        ('observacoes' in data) && data.observacoes in [
           'Pista em boas condições. Velocidade constante mantida.',
           'Condução econômica mantida sem reduções bruscas.',
           'Trânsito moderado no trecho de chegada.',
@@ -25,8 +50,109 @@ service cloud.firestore {
           'Média consistente e condução suave.'
         ]
       );
-      allow read, update, delete: if true;
+    }
+
+    function isValidLancamento(data) {
+      return ('_sistema' in data && data._sistema == true)
+        ? (data.data_registro is string && data.media_consumo is number)
+        : (
+          data.keys().hasAll(['id_motorista', 'cod_motorista', 'nome_motorista', 'data_registro', 'destino', 'media_consumo'])
+          && data.id_motorista is string && data.id_motorista.size() <= 128
+          && data.cod_motorista is string && data.cod_motorista.size() <= 40
+          && data.nome_motorista is string && data.nome_motorista.size() <= 160
+          && data.data_registro is string && data.data_registro.size() <= 32
+          && data.destino is string && data.destino.size() <= 160
+          && data.media_consumo is number && data.media_consumo >= 0 && data.media_consumo <= 50
+          && isValidOptionalString(data, 'id', 128)
+          && isValidOptionalString(data, 'origem', 160)
+          && isValidOptionalString(data, 'codigo_origem', 40)
+          && isValidOptionalString(data, 'codigo_destino', 40)
+          && isValidOptionalString(data, 'placa_cavalo', 40)
+          && isValidOptionalString(data, 'placa_carreta', 40)
+          && isValidOptionalString(data, 'url_comprovante', 900000)
+          && isValidOptionalString(data, 'horario_foto', 80)
+          && isValidOptionalString(data, 'observacoes', 1000)
+          && isValidOptionalString(data, 'status', 32)
+        );
+    }
+
+    function isValidLoginEvent(data) {
+      return data.keys().hasAll(['identificador_informado', 'status', 'data_hora_iso'])
+        && data.identificador_informado is string && data.identificador_informado.size() <= 200
+        && data.status is string && data.status in ['sucesso', 'senha_incorreta', 'inativo', 'nao_encontrado', 'logout']
+        && data.data_hora_iso is string && data.data_hora_iso.size() <= 64
+        && isValidOptionalString(data, 'id', 128)
+        && isValidOptionalString(data, 'usuario_id', 128)
+        && isValidOptionalString(data, 'codigo', 40)
+        && isValidOptionalString(data, 'nome', 160)
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'perfil', 40)
+        && isValidOptionalString(data, 'motivo', 300)
+        && isValidOptionalString(data, 'dispositivo', 500);
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll(['id', 'usuario_id', 'codigo', 'nome', 'perfil', 'ativa'])
+        && data.id is string && data.id.size() <= 128
+        && data.usuario_id is string && data.usuario_id.size() <= 128
+        && data.codigo is string && data.codigo.size() <= 40
+        && data.nome is string && data.nome.size() <= 160
+        && data.perfil is string && data.perfil.size() <= 40
+        && data.ativa is bool
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'dispositivo', 500)
+        && isValidOptionalString(data, 'criado_em_iso', 64)
+        && isValidOptionalString(data, 'ultimo_acesso_iso', 64);
+    }
+
+    function isValidConfig(data) {
+      return data.keys().hasAll(['excellentMin', 'regularMin'])
+        && data.excellentMin is number
+        && data.regularMin is number
+        && (!('rotas' in data) || (data.rotas is list && data.rotas.size() <= 100));
+    }
+
+    // Coleção de teste de conectividade na inicialização
+    match /test/{testId} {
+      allow get: if testId == 'connection';
+    }
+
+    // Coleção de Usuários
+    match /usuarios/{userId} {
+      allow read: if true;
+      allow create, update: if isValidId(userId) && isValidUser(request.resource.data);
+      allow delete: if isValidId(userId);
+    }
+
+    // Coleção de Lançamentos de Médias de Combustível
+    match /lancamentos/{lancamentoId} {
+      allow read: if true;
+      allow create: if isValidId(lancamentoId)
+        && isNotMockLancamento(request.resource.data)
+        && isValidLancamento(request.resource.data);
+      allow update: if isValidId(lancamentoId) && isValidLancamento(request.resource.data);
+      allow delete: if isValidId(lancamentoId);
+    }
+
+    // Coleção de Auditoria e Histórico de Logins
+    match /logins/{loginId} {
+      allow read: if true;
+      allow create: if isValidId(loginId) && isValidLoginEvent(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Coleção de Sessões Ativas
+    match /sessoes/{sessionId} {
+      allow read: if true;
+      allow create, update: if isValidId(sessionId) && isValidSession(request.resource.data);
+      allow delete: if isValidId(sessionId);
+    }
+
+    // Coleção de Configurações e Rotas Oficiais
+    match /configuracoes/{configId} {
+      allow read: if true;
+      allow create, update: if isValidId(configId) && isValidConfig(request.resource.data);
+      allow delete: if false;
     }
   }
 }
-

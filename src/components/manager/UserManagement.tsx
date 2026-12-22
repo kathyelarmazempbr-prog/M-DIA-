@@ -72,8 +72,8 @@ export const UserManagement: React.FC = () => {
     setName(usr.name);
     setCode(usr.code);
     setEmail(usr.email || '');
-    // Carrega a senha cadastrada para visualização e alteração transparente
-    setPassword(usr.password || '123456');
+    // Carrega exatamente a senha armazenada no Firestore sem sobrescrever com padrão
+    setPassword(usr.password || '');
     setShowPassword(false);
     setRole(usr.role);
     setTargetKml(usr.targetKml !== undefined && usr.targetKml !== null ? String(usr.targetKml) : '');
@@ -112,7 +112,13 @@ export const UserManagement: React.FC = () => {
 
     const isDriverRole = role === 'driver';
     const parsedTargetKml = isDriverRole && targetKml.trim() !== '' ? parseFloat(targetKml) : undefined;
-    const finalPassword = password.trim() ? password.trim() : (editingUser?.password || '123456');
+    const finalPassword = password.trim() ? password.trim() : (editingUser?.password || '');
+
+    if (!finalPassword) {
+      setFormError('Por favor, informe uma Senha de Acesso para o usuário.');
+      setIsSaving(false);
+      return;
+    }
 
     try {
       if (editingUser) {
